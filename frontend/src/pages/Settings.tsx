@@ -1,14 +1,38 @@
 import { useState, useRef, useEffect } from 'react';
-import { backupApi, adminApi, branchApi, exportApi } from '@/api/client';
+import { backupApi, adminApi, branchApi, exportApi, emailApi, type EmailConfigPayload } from '@/api/client';
 import { PageHeader, PrimaryButton } from '@/lib/Actions';
+import { OtpModal } from '@/lib/OtpModal';
 import { useToast } from '@/lib/toast';
-import { Settings, Download, Upload, RefreshCw, Trash2, Lock, ShieldCheck, Building2, FileSpreadsheet, BookOpen, ChevronDown, ChevronUp } from 'lucide-react';
+import { ar } from '@/i18n/ar';
+import { Settings, Download, Upload, RefreshCw, Trash2, Lock, ShieldCheck, Building2, FileSpreadsheet, BookOpen, ChevronDown, ChevronUp, Mail, Plus, X } from 'lucide-react';
 
 interface BackupFile {
   name: string;
   size: number;
   created: string;
 }
+
+type OtpAction = 'reset' | 'email-save' | 'email-test' | 'email-send';
+type EmailForm = EmailConfigPayload;
+
+const EMPTY_EMAIL_FORM: EmailForm = {
+  enabled: false,
+  displayName: '',
+  host: 'smtp.gmail.com',
+  port: 465,
+  user: '',
+  from: '',
+  to: [],
+  cc: [],
+  bcc: [],
+  slotDays: [1, 8, 15, 22],
+};
+
+const ADDRESS_FIELDS = [
+  { key: 'to', label: ar.emailSettings.to, color: 'bg-emerald-50 border-emerald-200 text-emerald-800' },
+  { key: 'cc', label: ar.emailSettings.cc, color: 'bg-amber-50 border-amber-200 text-amber-800' },
+  { key: 'bcc', label: ar.emailSettings.bcc, color: 'bg-slate-50 border-slate-200 text-slate-700' },
+] as const;
 
 export default function SettingsPage() {
   const { showToast } = useToast();
@@ -19,15 +43,165 @@ export default function SettingsPage() {
   const [loading, setLoading] = useState(false);
   const [backupFiles, setBackupFiles] = useState<BackupFile[]>([]);
   const [networkUrl, setNetworkUrl] = useState<string>('');
-  const [showMfaModal, setShowMfaModal] = useState(false);
-  const [mfaCode, setMfaCode] = useState('');
+  const [otpAction, setOtpAction] = useState<OtpAction | null>(null);
+  const [otpBusy, setOtpBusy] = useState(false);
   const [mfaSecret, setMfaSecret] = useState<string>('');
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [branchName, setBranchName] = useState('');
   const [savedBranchName, setSavedBranchName] = useState('');
   const [branchLoading, setBranchLoading] = useState(false);
   const [activeHelpTab, setActiveHelpTab] = useState<string | null>(null);
-  const [activeTab, setActiveTab] = useState<'system' | 'data' | 'guide'>('system');
+  const [activeTab, setActiveTab] = useState<'system' | 'data' | 'email' | 'guide'>('system');
+
+  const [emailForm, setEmailForm] = useState<EmailForm>(EMPTY_EMAIL_FORM);
+  const [emailPassword, setEmailPassword] = useState('');
+  const [emailPasswordSet, setEmailPasswordSet] = useState(false);
+  const [encryptionAvailable, setEncryptionAvailable] = useState(true);
+  const [emailSlots, setEmailSlots] = useState<any[]>([]);
+  const [emailTicket, setEmailTicket] = useState<string | null>(null);
+  const [newAddress, setNewAddress] = useState('');
+  const [newAddressField, setNewAddressField] = useState<'to' | 'cc' | 'bcc'>('bcc');
+  const [emailSaving, setEmailSaving] = useState(false);
+
+  const loadEmailConfig = async () => {
+    try {
+      const { config } = await emailApi.getConfig();
+      setEmailForm({
+        enabled: Boolean(config.enabled),
+        displayName: String(config.displayName || ''),
+        host: String(config.host || 'smtp.gmail.com'),
+        port: Number(config.port) || 465,
+        user: String(config.user || ''),
+        from: String(config.from || ''),
+        to: (config.to as string[]) || [],
+        cc: (config.cc as string[]) || [],
+        bcc: (config.bcc as string[]) || [],
+        slotDays: (config.slotDays as number[]) || [1, 8, 15, 22],
+      });
+      setEmailPasswordSet(Boolean(config.passwordSet));
+      setEncryptionAvailable(Boolean(config.encryptionAvailable));
+    } catch (err) {
+      console.error('Failed to load email config:', err);
+      showToast(ar.emailSettings.loadFailed, 'error');
+    }
+  };
+
+  const loadEmailStatus = async () => {
+    try {
+      const status = await emailApi.getStatus();
+      setEmailSlots(status.lastSlots || []);
+    } catch (err) {
+      console.error('Failed to load email status:', err);
+    }
+  };
+
+  const closeOtp = () => {
+    setOtpAction(null);
+    setOtpBusy(false);
+  };
+
+  const openOtp = async (action: OtpAction) => {
+    setOtpAction(action);
+    if (mfaSecret) return;
+    try {
+      const { secret } = await adminApi.getMfaSecret();
+      setMfaSecret(secret);
+    } catch (err) {
+      console.log('MFA secret unavailable from this client:', err);
+    }
+  };
+
+  const addEmailAddress = () => {
+    const value = newAddress.trim().toLowerCase();
+    if (!/^[^\s@,;]+@[^\s@,;]+\.[^\s@,;]{2,}$/.test(value)) {
+      showToast(ar.emailSettings.needAddress, 'error');
+      return;
+    }
+    setEmailForm((form) => ({
+      ...form,
+      [newAddressField]: Array.from(new Set([...form[newAddressField], value])),
+    }));
+    setNewAddress('');
+  };
+
+  const removeEmailAddress = (field: 'to' | 'cc' | 'bcc', value: string) => {
+    setEmailForm((form) => ({ ...form, [field]: form[field].filter((entry) => entry !== value) }));
+  };
+
+  const toggleSlotDay = (day: number) => {
+    setEmailForm((form) => ({
+      ...form,
+      slotDays: form.slotDays.includes(day)
+        ? form.slotDays.filter((entry) => entry !== day)
+        : [...form.slotDays, day].sort((a, b) => a - b),
+    }));
+  };
+
+  const runEmailAction = async (action: 'email-save' | 'email-test' | 'email-send', code?: string, ticket?: string) => {
+    setEmailSaving(true);
+    try {
+      if (action === 'email-save') {
+        const payload: Record<string, unknown> = { ...emailForm, code, ticket };
+        if (emailPassword) payload.password = emailPassword;
+        const result = await emailApi.saveConfig(payload as any);
+        setEmailTicket(result.ticket || null);
+        setEmailPassword('');
+        setEmailPasswordSet(Boolean(result.config?.passwordSet));
+        setEncryptionAvailable(Boolean(result.config?.encryptionAvailable));
+        showToast(ar.emailSettings.saveSuccess, 'success');
+        (result.warnings || []).forEach((warning: string) => showToast(warning, 'error'));
+      } else if (action === 'email-test') {
+        const result = await emailApi.test({ code, ticket });
+        setEmailTicket(result.ticket || null);
+        showToast(result.ok ? ar.emailSettings.testSuccess : `${ar.emailSettings.testFailed}: ${result.error}`, result.ok ? 'success' : 'error');
+      } else {
+        const result = await emailApi.sendNow({ code, ticket });
+        setEmailTicket(result.ticket || null);
+        showToast(result.ok ? ar.emailSettings.sendSuccess : `${ar.emailSettings.sendFailed}: ${result.error}`, result.ok ? 'success' : 'error');
+      }
+      loadEmailStatus();
+      closeOtp();
+      return true;
+    } catch (err: any) {
+      const message = err.response?.data?.error || 'خطأ غير متوقع';
+      showToast(message, 'error');
+      if (err.response?.status === 401) {
+        setEmailTicket(null);
+        setOtpBusy(false);
+        return false;
+      }
+      closeOtp();
+      return true;
+    } finally {
+      setEmailSaving(false);
+    }
+  };
+
+  const handleOtpConfirm = async (code: string) => {
+    setOtpBusy(true);
+    if (otpAction === 'reset') {
+      try {
+        await adminApi.resetDatabase(code);
+        showToast('تم تصفير قاعدة البيانات بنجاح', 'success');
+        closeOtp();
+        setTimeout(() => window.location.reload(), 2000);
+      } catch (err: any) {
+        showToast(err.response?.data?.error || 'فشل تصفير قاعدة البيانات', 'error');
+        setOtpBusy(false);
+      }
+      return;
+    }
+    await runEmailAction(otpAction as 'email-save' | 'email-test' | 'email-send', code);
+  };
+
+  const requestEmailAction = async (action: 'email-test' | 'email-send') => {
+    if (emailTicket) {
+      const consumed = await runEmailAction(action, undefined, emailTicket);
+      if (consumed) return;
+    }
+    openOtp(action);
+  };
+
 
   const toggleHelpTab = (tab: string) => {
     setActiveHelpTab(activeHelpTab === tab ? null : tab);
@@ -85,6 +259,13 @@ export default function SettingsPage() {
   }, []);
 
   useEffect(() => {
+    if (activeTab === 'email') {
+      loadEmailConfig();
+      loadEmailStatus();
+    }
+  }, [activeTab]);
+
+  useEffect(() => {
     localStorage.setItem('autoBackup', String(autoBackup));
   }, [autoBackup]);
 
@@ -140,40 +321,6 @@ export default function SettingsPage() {
       setLoading(false);
     }
   };
-
-  const handleOpenMfaModal = async () => {
-    setShowMfaModal(true);
-    setMfaSecret('');
-    try {
-      const { secret } = await adminApi.getMfaSecret();
-      setMfaSecret(secret);
-    } catch (err) {
-      console.log('MFA secret unavailable from this client:', err);
-    }
-  };
-
-  const handleResetDatabase = async () => {
-    if (!mfaCode) {
-      showToast('يرجى إدخال رمز التحقق', 'error');
-      return;
-    }
-
-    setLoading(true);
-    try {
-      await adminApi.resetDatabase(mfaCode);
-      showToast('تم تصفير قاعدة البيانات بنجاح', 'success');
-      setShowMfaModal(false);
-      setMfaCode('');
-      setTimeout(() => window.location.reload(), 2000);
-    } catch (err: any) {
-      console.error('Reset failed:', err);
-      showToast(err.response?.data?.error || 'فشل تصفير قاعدة البيانات', 'error');
-    } finally {
-      setLoading(false);
-    }
-  };
-
-
 
   const handleFullExport = async () => {
     setLoading(true);
@@ -237,6 +384,19 @@ export default function SettingsPage() {
         >
           <FileSpreadsheet className="w-4 h-4" />
           <span>النسخ والبيانات</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveTab('email')}
+          className={`flex-1 flex items-center justify-center gap-2 py-3 rounded-xl text-sm font-bold transition-all duration-300 cursor-pointer ${
+            activeTab === 'email'
+              ? 'bg-[#0A2472] text-white shadow-lg shadow-[#0A2472]/20 scale-[1.02]'
+              : 'text-slate-600 hover:bg-slate-200/50 hover:text-slate-900'
+          }`}
+        >
+          <Mail className="w-4 h-4" />
+          <span>{ar.emailSettings.tab}</span>
         </button>
 
         <button
@@ -481,7 +641,7 @@ export default function SettingsPage() {
                 </div>
                 <button
                   type="button"
-                  onClick={handleOpenMfaModal}
+                  onClick={() => openOtp('reset')}
                   disabled={loading}
                   className="px-4 py-2 bg-red-600 text-white rounded-md hover:bg-red-700 transition-colors font-semibold text-sm disabled:opacity-50"
                 >
@@ -494,6 +654,224 @@ export default function SettingsPage() {
       )}
 
       {/* Tab: Help Center */}
+      {/* Tab: Email alerts */}
+      {activeTab === 'email' && (
+        <div className="space-y-6 animate-in fade-in slide-in-from-bottom-4 duration-300">
+          <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-6">
+            <div className="flex items-center gap-3 mb-2">
+              <Mail className="w-5 h-5 text-[#0A2472]" />
+              <h2 className="text-lg font-semibold">{ar.emailSettings.title}</h2>
+            </div>
+            <p className="text-sm text-slate-500 mb-4">{ar.emailSettings.intro}</p>
+            <div className="p-3 bg-amber-50 border border-amber-100 rounded-lg text-xs text-amber-800">
+              {ar.emailSettings.securityNote}
+            </div>
+          </div>
+
+          {/* SMTP credentials */}
+          <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-6 space-y-4">
+            <h3 className="font-bold text-slate-800">بيانات خادم Gmail</h3>
+            <div>
+              <label className="block text-sm font-medium text-slate-700 mb-2">{ar.emailSettings.displayName}</label>
+              <input
+                type="text"
+                value={emailForm.displayName}
+                onChange={(e) => setEmailForm({ ...emailForm, displayName: e.target.value })}
+                placeholder="إدارة التحصيل"
+                className="w-full px-4 py-2 border border-slate-200 rounded-lg text-sm focus:border-[#0A2472] focus:outline-none"
+              />
+            </div>
+            <div className="grid md:grid-cols-2 gap-4">
+              <div>
+                <label className="block text-sm font-medium text-slate-700 mb-2">{ar.emailSettings.smtpUser}</label>
+                <input
+                  type="email"
+                  dir="ltr"
+                  value={emailForm.user}
+                  onChange={(e) => setEmailForm({ ...emailForm, user: e.target.value })}
+                  placeholder="account@gmail.com"
+                  className="w-full px-4 py-2 border border-slate-200 rounded-lg text-sm focus:border-[#0A2472] focus:outline-none"
+                />
+              </div>
+              <div>
+                <label className="block text-sm font-medium text-slate-700 mb-2">{ar.emailSettings.fromAddress}</label>
+                <input
+                  type="email"
+                  dir="ltr"
+                  value={emailForm.from}
+                  onChange={(e) => setEmailForm({ ...emailForm, from: e.target.value })}
+                  placeholder="اختياري"
+                  className="w-full px-4 py-2 border border-slate-200 rounded-lg text-sm focus:border-[#0A2472] focus:outline-none"
+                />
+              </div>
+            </div>
+            <div>
+              <label className="block text-sm font-medium text-slate-700 mb-2">{ar.emailSettings.appPassword}</label>
+              <input
+                type="password"
+                dir="ltr"
+                autoComplete="new-password"
+                value={emailPassword}
+                onChange={(e) => setEmailPassword(e.target.value)}
+                placeholder={ar.emailSettings.appPasswordPlaceholder}
+                className="w-full px-4 py-2 border border-slate-200 rounded-lg text-sm focus:border-[#0A2472] focus:outline-none"
+              />
+              <p className="text-xs mt-2">
+                {emailPasswordSet
+                  ? <span className="text-emerald-700">✅ {ar.emailSettings.appPasswordSet}</span>
+                  : <span className="text-slate-500">{ar.emailSettings.appPasswordMissing}</span>}
+                {!encryptionAvailable && (
+                  <span className="text-red-600 block mt-1">⚠️ {ar.emailSettings.encryptionUnavailable}</span>
+                )}
+              </p>
+            </div>
+            <div>
+              <label className="block text-sm font-medium text-slate-700 mb-2">{ar.emailSettings.port}</label>
+              <div className="flex gap-3">
+                {[465, 587].map((port) => (
+                  <button
+                    key={port}
+                    type="button"
+                    onClick={() => setEmailForm({ ...emailForm, port })}
+                    className={`flex-1 py-2 rounded-lg border text-sm font-bold transition-colors ${
+                      emailForm.port === port
+                        ? 'bg-[#0A2472] text-white border-[#0A2472]'
+                        : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                    }`}
+                  >
+                    {port}
+                  </button>
+                ))}
+              </div>
+              <p className="text-xs text-slate-500 mt-2">{ar.emailSettings.portHint}</p>
+            </div>
+          </div>
+
+          {/* Recipients */}
+          <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-6 space-y-4">
+            <h3 className="font-bold text-slate-800">الصناديق</h3>
+            {ADDRESS_FIELDS.map((field) => (
+              <div key={field.key}>
+                <div className="flex items-center justify-between mb-2">
+                  <label className="text-sm font-medium text-slate-700">{field.label}</label>
+                  <span className="text-xs text-slate-400">{emailForm[field.key].length}</span>
+                </div>
+                <div className="flex gap-2 mb-2">
+                  <input
+                    type="email"
+                    dir="ltr"
+                    value={newAddressField === field.key ? newAddress : ''}
+                    onChange={(e) => { setNewAddressField(field.key); setNewAddress(e.target.value); }}
+                    onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); if (newAddressField === field.key) addEmailAddress(); } }}
+                    placeholder="name@example.com"
+                    className="flex-1 px-3 py-2 border border-slate-200 rounded-lg text-sm focus:border-[#0A2472] focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => { setNewAddressField(field.key); addEmailAddress(); }}
+                    className="px-3 py-2 bg-slate-100 text-slate-700 rounded-lg hover:bg-slate-200 text-sm font-bold flex items-center gap-1"
+                  >
+                    <Plus className="w-4 h-4" />
+                    {ar.emailSettings.addAddress}
+                  </button>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {emailForm[field.key].map((address) => (
+                    <span key={address} className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-xs ${field.color}`}>
+                      <code dir="ltr">{address}</code>
+                      <button type="button" onClick={() => removeEmailAddress(field.key, address)} aria-label="إزالة">
+                        <X className="w-3 h-3" />
+                      </button>
+                    </span>
+                  ))}
+                  {emailForm[field.key].length === 0 && <span className="text-xs text-slate-400">—</span>}
+                </div>
+              </div>
+            ))}
+            {emailForm.cc.length > 0 && (
+              <div className="p-3 bg-amber-50 border border-amber-200 rounded-lg text-xs text-amber-800">
+                ⚠️ {ar.emailSettings.ccWarning}
+              </div>
+            )}
+          </div>
+
+          {/* Schedule */}
+          <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-6 space-y-4">
+            <h3 className="font-bold text-slate-800">{ar.emailSettings.slotDaysTitle}</h3>
+            <div className="grid grid-cols-7 gap-2">
+              {Array.from({ length: 28 }, (_, index) => index + 1).map((day) => (
+                <button
+                  key={day}
+                  type="button"
+                  onClick={() => toggleSlotDay(day)}
+                  className={`py-2 rounded-lg border text-sm font-bold transition-colors ${
+                    emailForm.slotDays.includes(day)
+                      ? 'bg-[#0A2472] text-white border-[#0A2472]'
+                      : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                  }`}
+                >
+                  {day}
+                </button>
+              ))}
+            </div>
+            <p className="text-xs text-slate-500">{ar.emailSettings.slotDaysHint}</p>
+            <label className="flex items-center gap-2 text-sm font-medium text-slate-700 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={emailForm.enabled}
+                onChange={(e) => setEmailForm({ ...emailForm, enabled: e.target.checked })}
+                className="w-4 h-4 accent-[#0A2472]"
+              />
+              {ar.emailSettings.enable}
+            </label>
+            <div className="flex flex-wrap gap-3 pt-2">
+              <PrimaryButton onClick={() => openOtp('email-save')} disabled={emailSaving}>
+                {ar.emailSettings.save}
+              </PrimaryButton>
+              <button
+                type="button"
+                onClick={() => requestEmailAction('email-test')}
+                disabled={emailSaving}
+                className="px-4 py-2 bg-white border border-slate-200 text-slate-700 rounded-lg text-sm font-bold hover:bg-slate-50 disabled:opacity-50"
+              >
+                {ar.emailSettings.test}
+              </button>
+              <button
+                type="button"
+                onClick={() => requestEmailAction('email-send')}
+                disabled={emailSaving}
+                className="px-4 py-2 bg-white border border-slate-200 text-slate-700 rounded-lg text-sm font-bold hover:bg-slate-50 disabled:opacity-50"
+              >
+                {ar.emailSettings.sendNow}
+              </button>
+            </div>
+          </div>
+
+          {/* Status */}
+          <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-6">
+            <h3 className="font-bold text-slate-800 mb-3">{ar.emailSettings.statusTitle}</h3>
+            {emailSlots.length === 0 ? (
+              <p className="text-sm text-slate-500">{ar.emailSettings.noSlots}</p>
+            ) : (
+              <div className="space-y-2">
+                {emailSlots.map((record) => (
+                  <div key={record.slotKey} className="p-3 bg-slate-50 rounded-lg text-xs">
+                    <div className="flex items-center justify-between">
+                      <span className="font-bold text-slate-700">{record.slotKey}</span>
+                      <span className={record.status === 'sent' ? 'text-emerald-700 font-bold' : 'text-red-700 font-bold'}>
+                        {record.status === 'sent' ? ar.emailSettings.sent : ar.emailSettings.failed}
+                      </span>
+                    </div>
+                    <div className="text-slate-500 mt-1">{new Date(record.sentAt).toLocaleString('ar-EG')}</div>
+                    {record.error && <div className="text-red-600 mt-1">{record.error}</div>}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
       {activeTab === 'guide' && (
         <div className="space-y-6 animate-in fade-in slide-in-from-bottom-4 duration-300">
           {/* Help Guide & Instructions */}
@@ -735,68 +1113,21 @@ export default function SettingsPage() {
         </div>
       )}
 
-      {/* MFA Modal */}
-      {showMfaModal && (
-        <div className="fixed inset-0 bg-black/50 backdrop-blur-sm flex items-center justify-center z-50 p-4">
-          <div className="bg-white rounded-2xl shadow-xl max-w-sm w-full p-6 animate-in fade-in zoom-in duration-200">
-            <div className="text-center">
-              <div className="w-16 h-16 bg-blue-100 rounded-full flex items-center justify-center mx-auto mb-4">
-                <Lock className="w-8 h-8 text-[#0A2472]" />
-              </div>
-              <h3 className="text-xl font-bold text-slate-900 mb-2">تأكيد رمز الأمان</h3>
-              <p className="text-sm text-slate-500 mb-6">
-                يرجى إدخال الرمز المكون من 6 أرقام من تطبيق Google Authenticator الخاص بك.
-              </p>
-              
-              <div className="relative">
-                <input
-                  type="text"
-                  maxLength={6}
-                  value={mfaCode}
-                  onChange={(e) => setMfaCode(e.target.value.replace(/[^0-9]/g, ''))}
-                  placeholder="000000"
-                  className="w-full px-4 py-3 bg-slate-50 border-2 border-slate-200 rounded-xl text-center text-3xl font-bold tracking-[1em] focus:border-[#0A2472] focus:outline-none transition-colors"
-                  autoFocus
-                />
-              </div>
-
-              {mfaSecret && (
-                <div className="mt-4 bg-slate-50 border border-slate-200 rounded-xl p-3 text-right">
-                  <div className="text-[11px] text-slate-500 mb-1.5">مفتاح هذا الجهاز للتسجيل في تطبيق المصادقة:</div>
-                  <div className="flex items-center gap-2">
-                    <code dir="ltr" className="flex-1 text-xs font-mono text-slate-700 break-all">{mfaSecret}</code>
-                    <button
-                      onClick={() => navigator.clipboard.writeText(mfaSecret)}
-                      className="text-[11px] px-2 py-1 bg-white border border-slate-200 rounded-lg hover:bg-slate-100 shrink-0"
-                    >
-                      نسخ
-                    </button>
-                  </div>
-                </div>
-              )}
-
-              <div className="flex gap-3 mt-8">
-                <button
-                  onClick={handleResetDatabase}
-                  disabled={loading || mfaCode.length < 6}
-                  className="flex-1 py-3 bg-[#0A2472] text-white rounded-xl font-bold hover:bg-blue-900 transition-colors disabled:opacity-50"
-                >
-                  {loading ? 'جاري التحقق...' : 'تأكيد التصفير'}
-                </button>
-                <button
-                  onClick={() => {
-                    setShowMfaModal(false);
-                    setMfaCode('');
-                  }}
-                  className="flex-1 py-3 bg-slate-100 text-slate-600 rounded-xl font-bold hover:bg-slate-200 transition-colors"
-                >
-                  إلغاء
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
+      <OtpModal
+        isOpen={otpAction !== null}
+        title="تأكيد رمز الأمان"
+        description="يرجى إدخال الرمز المكون من 6 أرقام من تطبيق Google Authenticator الخاص بك."
+        confirmLabel={
+          otpAction === 'reset' ? 'تأكيد التصفير'
+            : otpAction === 'email-test' ? 'اختبار الاتصال'
+            : otpAction === 'email-send' ? 'إرسال التقرير'
+            : ar.emailSettings.save
+        }
+        busy={otpBusy}
+        secret={mfaSecret}
+        onConfirm={handleOtpConfirm}
+        onClose={closeOtp}
+      />
     </div>
   );
 }

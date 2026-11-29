@@ -23,6 +23,7 @@ import exportRouter from './routes/export.js';
 import importRouter from './routes/import.js';
 import backupRouter from './routes/backup.js';
 import adminRouter from './routes/admin.js';
+import emailRouter from './routes/email.js';
 import rewardsRouter from './routes/rewards.js';
 import branchRouter from './routes/branch.js';
 import analyticsRouter from './routes/analytics.js';
@@ -83,19 +84,42 @@ app.use('/api/backup', (req, res, next) => {
   next();
 }, backupRouter);
 app.use('/api/admin', adminRouter);
+app.use('/api/email', emailRouter);
 app.use('/api/rewards', rewardsRouter);
 app.use('/api/branch', branchRouter);
 app.use('/api/analytics', analyticsRouter);
 
 import prisma from './lib/prisma.js';
+import emailService from './services/emailService.js';
 import { runMigrations } from './migrator.js';
 import { ensureTablesExist } from './dbInit.js';
+
+const EMAIL_TICK_MS = 30 * 60 * 1000;
+let emailTickActive = false;
+
+async function runEmailTick(): Promise<void> {
+  if (emailTickActive) return;
+  emailTickActive = true;
+  try {
+    const outcome = await emailService.runDueSlots();
+    if (outcome.ran && !outcome.result?.ok) {
+      console.warn(`[Email] slot ${outcome.result?.slotKey} failed: ${outcome.result?.error}`);
+    }
+  } catch (error: any) {
+    console.error('[Email] tick failed:', error?.message);
+  } finally {
+    emailTickActive = false;
+  }
+}
 
 // Run migrations and ensure tables exist before starting the server
 (async () => {
   try {
     await ensureTablesExist(prisma);
     await runMigrations(prisma);
+    // Catch-up on launch: a machine opened once a week must still deliver every missed slot.
+    setTimeout(() => { void runEmailTick(); }, 5000).unref();
+    setInterval(() => { void runEmailTick(); }, EMAIL_TICK_MS).unref();
   } catch (err) {
     console.error('Database initialization failed:', err);
   }

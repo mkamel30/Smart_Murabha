@@ -152,6 +152,29 @@ export const adminApi = {
   getMfaSecret: () => api.get('/admin/mfa-secret').then(r => r.data),
 };
 
+export interface EmailConfigPayload {
+  enabled: boolean;
+  displayName: string;
+  host: string;
+  port: number;
+  user: string;
+  from: string;
+  to: string[];
+  cc: string[];
+  bcc: string[];
+  slotDays: number[];
+}
+
+export const emailApi = {
+  getConfig: (): Promise<{ config: Record<string, unknown> }> => api.get('/email/config').then(r => r.data),
+  getStatus: () => api.get('/email/status').then(r => r.data),
+  verifyOtp: (code: string) => api.post('/email/otp/verify', { code }).then(r => r.data),
+  saveConfig: (payload: EmailConfigPayload & { code?: string; ticket?: string; password?: string; clearPassword?: boolean }) =>
+    api.put('/email/config', payload).then(r => r.data),
+  test: (credential: { code?: string; ticket?: string }) => api.post('/email/test', credential).then(r => r.data),
+  sendNow: (credential: { code?: string; ticket?: string }) => api.post('/email/send-now', credential).then(r => r.data),
+};
+
 export const branchApi = {
   getConfig: () => api.get('/branch/config').then(r => r.data),
   setConfig: (branchName: string) => api.put('/branch/config', { branchName }).then(r => r.data),
