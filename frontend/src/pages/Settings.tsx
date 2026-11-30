@@ -4,7 +4,8 @@ import { PageHeader, PrimaryButton } from '@/lib/Actions';
 import { OtpModal } from '@/lib/OtpModal';
 import { useToast } from '@/lib/toast';
 import { ar } from '@/i18n/ar';
-import { Settings, Download, Upload, RefreshCw, Trash2, Lock, ShieldCheck, Building2, FileSpreadsheet, BookOpen, ChevronDown, ChevronUp, Mail, Plus, X } from 'lucide-react';
+import { Settings, Download, Upload, RefreshCw, Trash2, Lock, ShieldCheck, Building2, FileSpreadsheet, BookOpen, ChevronDown, ChevronUp, Mail, Plus, X, Wrench } from 'lucide-react';
+import Corrections from './Corrections';
 
 interface BackupFile {
   name: string;
@@ -51,7 +52,7 @@ export default function SettingsPage() {
   const [savedBranchName, setSavedBranchName] = useState('');
   const [branchLoading, setBranchLoading] = useState(false);
   const [activeHelpTab, setActiveHelpTab] = useState<string | null>(null);
-  const [activeTab, setActiveTab] = useState<'system' | 'data' | 'email' | 'guide'>('system');
+  const [activeTab, setActiveTab] = useState<'system' | 'data' | 'email' | 'guide' | 'corrections'>('system');
 
   const [emailForm, setEmailForm] = useState<EmailForm>(EMPTY_EMAIL_FORM);
   const [emailPassword, setEmailPassword] = useState('');
@@ -412,6 +413,19 @@ export default function SettingsPage() {
         >
           <BookOpen className="w-4 h-4" />
           <span>دليل المساعدة</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveTab('corrections')}
+          className={`flex-1 flex items-center justify-center gap-2 py-3 rounded-xl text-sm font-bold transition-all duration-300 cursor-pointer ${
+            activeTab === 'corrections'
+              ? 'bg-[#0A2472] text-white shadow-lg shadow-[#0A2472]/20 scale-[1.02]'
+              : 'text-slate-600 hover:bg-slate-200/50 hover:text-slate-900'
+          }`}
+        >
+          <Wrench className="w-4 h-4" />
+          <span>أدوات التصحيح</span>
         </button>
       </div>
 
@@ -1117,6 +1131,8 @@ export default function SettingsPage() {
           </div>
         </div>
       )}
+
+      {activeTab === 'corrections' && <Corrections />}
 
       <OtpModal
         isOpen={otpAction !== null}

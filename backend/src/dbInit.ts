@@ -87,6 +87,17 @@ CREATE TABLE IF NOT EXISTS "FollowUp" (
     CONSTRAINT "FollowUp_customerId_fkey" FOREIGN KEY ("customerId") REFERENCES "Customer" ("id") ON DELETE RESTRICT ON UPDATE CASCADE
 );
 
+-- CreateTable
+CREATE TABLE IF NOT EXISTS "AuditLog" (
+    "id" TEXT NOT NULL PRIMARY KEY,
+    "action" TEXT NOT NULL,
+    "paymentId" TEXT,
+    "saleId" TEXT,
+    "machine" TEXT NOT NULL,
+    "detail" TEXT NOT NULL,
+    "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
 -- CreateIndex
 CREATE INDEX IF NOT EXISTS "Customer_bkCode_idx" ON "Customer"("bkCode");
 CREATE INDEX IF NOT EXISTS "Customer_name_idx" ON "Customer"("name");
@@ -108,6 +119,8 @@ CREATE INDEX IF NOT EXISTS "Payment_receiptNumber_idx" ON "Payment"("receiptNumb
 CREATE INDEX IF NOT EXISTS "FollowUp_customerId_idx" ON "FollowUp"("customerId");
 CREATE INDEX IF NOT EXISTS "FollowUp_nextFollowUp_idx" ON "FollowUp"("nextFollowUp");
 CREATE INDEX IF NOT EXISTS "FollowUp_isCompleted_idx" ON "FollowUp"("isCompleted");
+CREATE INDEX IF NOT EXISTS "AuditLog_createdAt_idx" ON "AuditLog"("createdAt");
+CREATE INDEX IF NOT EXISTS "AuditLog_saleId_idx" ON "AuditLog"("saleId");
 `;
 
 export async function ensureTablesExist(prisma: PrismaClient) {

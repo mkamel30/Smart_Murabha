@@ -123,3 +123,16 @@ model FollowUp {
   @@index([nextFollowUp])
   @@index([isCompleted])
 }
+
+model AuditLog {
+  id         String   @id @default(uuid())
+  action     String
+  paymentId  String?
+  saleId     String?
+  machine    String
+  detail     String
+  createdAt  DateTime @default(now())
+
+  @@index([createdAt])
+  @@index([saleId])
+}

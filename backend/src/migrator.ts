@@ -44,6 +44,23 @@ const MIGRATIONS: Migration[] = [
     sql: [
       `ALTER TABLE FollowUp ADD COLUMN logs TEXT DEFAULT '[]';`
     ]
+  },
+  {
+    version: '1.4.13',
+    description: 'سجل تدقيق لإجراءات التصحيح (AuditLog)',
+    sql: [
+      `CREATE TABLE IF NOT EXISTS "AuditLog" (
+        "id" TEXT NOT NULL PRIMARY KEY,
+        "action" TEXT NOT NULL,
+        "paymentId" TEXT,
+        "saleId" TEXT,
+        "machine" TEXT NOT NULL,
+        "detail" TEXT NOT NULL,
+        "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+      );`,
+      `CREATE INDEX IF NOT EXISTS "AuditLog_createdAt_idx" ON "AuditLog"("createdAt");`,
+      `CREATE INDEX IF NOT EXISTS "AuditLog_saleId_idx" ON "AuditLog"("saleId");`
+    ]
   }
 ];
 
@@ -160,21 +177,36 @@ async function backfillPaymentIds(prisma: PrismaClient): Promise<void> {
         const finalReceiptNumber = inst.receiptNumber || 'بدون إيصال';
 
         try {
-          const newPayment = await prisma.payment.create({
-            data: {
-              saleId: inst.saleId,
-              amount: paymentAmount,
-              paymentType: 'INSTALLMENT',
-              paymentPlace: 'BRANCH',
-              receiptNumber: finalReceiptNumber,
-              paidAt: paymentDate,
-              notes: 'تم إنشاؤه تلقائياً بواسطة نظام تصحيح البيانات'
-            }
-          });
-
-          await prisma.installment.update({
-            where: { id: inst.id },
-            data: { paymentId: newPayment.id } as any
+          const dayStart = new Date(paymentDate);
+          dayStart.setHours(0, 0, 0, 0);
+          const dayEnd = new Date(paymentDate);
+          dayEnd.setHours(23, 59, 59, 999);
+          await prisma.$transaction(async (tx) => {
+            // A matching payment means an earlier boot (or another machine) already rebuilt this
+            // row; linking to it must not mint a second copy of the same money.
+            const existing = await tx.payment.findFirst({
+              where: {
+                saleId: inst.saleId,
+                receiptNumber: finalReceiptNumber,
+                amount: paymentAmount,
+                paidAt: { gte: dayStart, lte: dayEnd }
+              }
+            });
+            const target = existing ?? await tx.payment.create({
+              data: {
+                saleId: inst.saleId,
+                amount: paymentAmount,
+                paymentType: 'INSTALLMENT',
+                paymentPlace: 'BRANCH',
+                receiptNumber: finalReceiptNumber,
+                paidAt: paymentDate,
+                notes: 'تم إنشاؤه تلقائياً بواسطة نظام تصحيح البيانات'
+              }
+            });
+            await tx.installment.update({
+              where: { id: inst.id },
+              data: { paymentId: target.id } as any
+            });
           });
           linkedCount++;
         } catch (createErr) {

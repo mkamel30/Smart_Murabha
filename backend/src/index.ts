@@ -27,6 +27,7 @@ import emailRouter from './routes/email.js';
 import rewardsRouter from './routes/rewards.js';
 import branchRouter from './routes/branch.js';
 import analyticsRouter from './routes/analytics.js';
+import correctionsRouter from './routes/corrections.js';
 // Fix for dual ESM/CJS compatibility
 const _filename = typeof __filename !== 'undefined' ? __filename : fileURLToPath((import.meta as any).url);
 const _dirname = typeof __dirname !== 'undefined' ? __dirname : path.dirname(_filename);
@@ -88,6 +89,7 @@ app.use('/api/email', emailRouter);
 app.use('/api/rewards', rewardsRouter);
 app.use('/api/branch', branchRouter);
 app.use('/api/analytics', analyticsRouter);
+app.use('/api/corrections', correctionsRouter);
 
 import prisma from './lib/prisma.js';
 import emailService from './services/emailService.js';

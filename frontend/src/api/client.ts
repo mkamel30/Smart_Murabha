@@ -38,7 +38,7 @@ export const salesApi = {
   update: (id: string, data: unknown) => api.put(`/sales/${id}`, data).then(r => r.data),
   delete: (id: string) => api.delete(`/sales/${id}`).then(r => r.data),
   void: (id: string, reason: string) => api.post(`/sales/${id}/void`, { reason }).then(r => r.data),
-  pay: (saleId: string, data: unknown) => api.post(`/sales/${saleId}/pay`, data).then(r => r.data),
+  pay: (saleId: string, data: unknown) => api.post(`/sales/${saleId}/pay`, data, { timeout: 30000 }).then(r => r.data),
   previewPayment: (id: string, amount: number, installmentIds?: string[]) => api.post(`/sales/${id}/preview-payment`, { amount, installmentIds }).then(r => r.data),
   fullRecalculate: (id: string, data: { firstDueDate?: string; saleDate?: string; months?: number; downPayment?: number; downPaymentReceipt?: string; totalPrice?: number }) => api.post(`/sales/${id}/full-recalculate`, data).then(r => r.data),
 };
@@ -48,7 +48,7 @@ export const installmentsApi = {
     api.get('/installments', { params: filters }).then(r => r.data),
   getBySale: (saleId: string) => api.get('/installments', { params: { saleId } }).then(r => r.data),
   pay: (id: string, data: { amount: number; receiptNumber?: string; paymentPlace?: string }) => 
-    api.post(`/installments/${id}/pay`, data).then(r => r.data),
+    api.post(`/installments/${id}/pay`, data, { timeout: 30000 }).then(r => r.data),
   update: (id: string, data: Partial<{ receiptNumber: string; paidDate: string | null; isPaid: boolean; paidAmount: number; paymentPlace: string }>) => 
     api.patch(`/installments/${id}`, data).then(r => r.data),
   getOverdue: () => api.get('/installments/overdue').then(r => r.data),
@@ -185,6 +185,15 @@ export const branchApi = {
 export const analyticsApi = {
   getDashboardData: (filters?: { startDate?: string; endDate?: string }) => 
     api.get('/analytics/dashboard', { params: filters }).then(r => r.data),
+};
+
+export const correctionsApi = {
+  duplicates: () => api.get('/corrections/duplicates').then(r => r.data),
+  reconciliation: () => api.get('/corrections/reconciliation').then(r => r.data),
+  voidPreview: (paymentId: string) => api.post('/corrections/void-preview', { paymentId }).then(r => r.data),
+  void: (paymentId: string, credential: { code?: string; ticket?: string }) =>
+    api.post('/corrections/void', { paymentId, ...credential }).then(r => r.data),
+  audit: () => api.get('/corrections/audit').then(r => r.data),
 };
 
 export default api;

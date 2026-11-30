@@ -40,6 +40,8 @@ export default function SaleDetail() {
   const [quickPaymentPlace, setQuickPaymentPlace] = useState('dhamen');
   const [quickReceiptNumber, setQuickReceiptNumber] = useState('');
   const [quickPaidAt, setQuickPaidAt] = useState(new Date().toISOString().split('T')[0]);
+  const [paying, setPaying] = useState(false);
+  const [quickPaying, setQuickPaying] = useState(false);
   const [editSaleForm, setEditSaleForm] = useState({
     saleDate: '',
     notes: '',
@@ -94,6 +96,8 @@ export default function SaleDetail() {
 
   const handlePayment = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (paying) return;
+    setPaying(true);
     try {
       await salesApi.pay(id!, {
         ...paymentForm,
@@ -113,7 +117,10 @@ export default function SaleDetail() {
       });
       loadSale();
     } catch (err: unknown) {
-      showToast(ar.common.error, 'error');
+      const serverMessage = (err as { response?: { data?: { error?: string } } })?.response?.data?.error;
+      showToast(serverMessage || ar.common.error, 'error');
+    } finally {
+      setPaying(false);
     }
   };
 
@@ -154,7 +161,8 @@ export default function SaleDetail() {
   };
 
   const handleQuickPay = async () => {
-    if (!selectedInstallment) return;
+    if (!selectedInstallment || quickPaying) return;
+    setQuickPaying(true);
     try {
       await salesApi.pay(id!, {
         saleId: id,
@@ -174,7 +182,10 @@ export default function SaleDetail() {
       setSelectedInstallment(null);
       loadSale();
     } catch (err: unknown) {
-      showToast(ar.common.error, 'error');
+      const serverMessage = (err as { response?: { data?: { error?: string } } })?.response?.data?.error;
+      showToast(serverMessage || ar.common.error, 'error');
+    } finally {
+      setQuickPaying(false);
     }
   };
 
@@ -650,8 +661,8 @@ export default function SaleDetail() {
             <SecondaryButton type="button" onClick={() => setShowPaymentModal(false)}>
               {ar.common.cancel}
             </SecondaryButton>
-            <PrimaryButton type="submit">
-              {ar.common.save}
+            <PrimaryButton type="submit" disabled={paying}>
+              {paying ? 'جارٍ التسجيل…' : ar.common.save}
             </PrimaryButton>
           </div>
         </form>
@@ -724,8 +735,8 @@ export default function SaleDetail() {
               <SecondaryButton type="button" onClick={() => { setShowPayModal(false); setSelectedInstallment(null); }}>
                 {ar.common.cancel}
               </SecondaryButton>
-              <PrimaryButton type="button" onClick={handleQuickPay}>
-                {ar.payments.pay}
+              <PrimaryButton type="button" onClick={handleQuickPay} disabled={quickPaying}>
+                {quickPaying ? 'جارٍ التسجيل…' : ar.payments.pay}
               </PrimaryButton>
             </div>
           </div>

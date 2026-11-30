@@ -28,6 +28,7 @@ export default function Installments() {
   const [quickPaymentPlace, setQuickPaymentPlace] = useState('dhamen');
   const [quickReceiptNumber, setQuickReceiptNumber] = useState('');
   const [quickPaidAt, setQuickPaidAt] = useState(new Date().toISOString().split('T')[0]);
+  const [quickPaying, setQuickPaying] = useState(false);
   const [exportingExcel, setExportingExcel] = useState(false);
 
   const handleExportUpdateExcel = async () => {
@@ -98,7 +99,8 @@ export default function Installments() {
   };
 
   const handleQuickPay = async () => {
-    if (!selectedInst) return;
+    if (!selectedInst || quickPaying) return;
+    setQuickPaying(true);
     try {
       await salesApi.pay(selectedInst.saleId, {
         saleId: selectedInst.saleId,
@@ -118,7 +120,10 @@ export default function Installments() {
       setSelectedInst(null);
       loadData();
     } catch (err: unknown) {
-      showToast(ar.common.error, 'error');
+      const serverMessage = (err as { response?: { data?: { error?: string } } })?.response?.data?.error;
+      showToast(serverMessage || ar.common.error, 'error');
+    } finally {
+      setQuickPaying(false);
     }
   };
 
@@ -581,8 +586,8 @@ export default function Installments() {
               <SecondaryButton type="button" onClick={() => { setShowPayModal(false); setSelectedInst(null); }}>
                 {ar.common.cancel}
               </SecondaryButton>
-              <PrimaryButton type="button" onClick={handleQuickPay}>
-                {ar.payments.pay}
+              <PrimaryButton type="button" onClick={handleQuickPay} disabled={quickPaying}>
+                {quickPaying ? 'جارٍ التسجيل…' : ar.payments.pay}
               </PrimaryButton>
             </div>
           </div>

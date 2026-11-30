@@ -329,6 +329,42 @@ export class SaleService {
       if (!freshSale) throw new Error('البيع غير موجود');
       if (freshSale.status === 'VOIDED') throw new Error('لا يمكن تسجيل دفعة لبيع ملغى');
 
+      // Duplicate-submit guard. Reusing one receipt across DIFFERENT installments is legitimate,
+      // so the key includes the targeted installment set; a sub-3s identical burst is a double click.
+      const unpaidNow = paymentType === 'DOWN_PAYMENT' ? [] : await tx.installment.findMany({
+        where: { saleId, isPaid: false },
+        orderBy: { installmentNo: 'asc' }
+      });
+      const intendedIds = paymentType === 'DOWN_PAYMENT'
+        ? []
+        : (installmentIds && installmentIds.length > 0
+            ? [...installmentIds].sort()
+            : this.calculateDistribution(amount, unpaidNow).distribution.filter((d) => d.appliedAmount > 0).map((d) => d.id).sort());
+
+      if (paymentType !== 'DOWN_PAYMENT' && installmentIds && installmentIds.length > 0) {
+        const targeted = await tx.installment.findMany({ where: { id: { in: installmentIds } } });
+        if (targeted.length > 0 && targeted.every((i) => Number(i.paidAmount) >= Number(i.amount) - 0.01)) {
+          const error = new Error('الأقساط المحددة مسددة بالكامل بالفعل؛ لا يمكن تسجيل دفعة جديدة عليها.') as Error & { statusCode: number };
+          error.statusCode = 400;
+          throw error;
+        }
+      }
+
+      const candidates = await tx.payment.findMany({
+        where: { saleId, receiptNumber, amount, createdAt: { gte: new Date(Date.now() - 10 * 60 * 1000) } },
+        include: { installments: { select: { id: true } } }
+      });
+      for (const cand of candidates) {
+        const candSet = cand.installments.map((i) => i.id).sort();
+        const sameSet = candSet.length === intendedIds.length && candSet.every((id, n) => id === intendedIds[n]);
+        const burst = Date.now() - new Date(cand.createdAt).getTime() <= 3000;
+        if (cand.paymentType === paymentType && (sameSet || burst)) {
+          const error = new Error('يوجد دفعة مطابقة بنفس رقم الإيصال والمبلغ مسجلة الآن؛ إذا كانت هذه ضغطة مكررة فلا حاجة لإعادة التسجيل، وإلا استخدم رقم إيصال مختلف.') as Error & { statusCode: number };
+          error.statusCode = 409;
+          throw error;
+        }
+      }
+
       const createdPayment = await tx.payment.create({
         data: {
           receiptNumber,
@@ -456,6 +492,13 @@ export class SaleService {
 
   async voidPayment(paymentId: string) {
     return prisma.$transaction(async (tx: any) => {
+      await this.replayAfterVoid(tx, paymentId);
+      return { success: true, message: 'تم إلغاء الدفع وإعادة توزيع الأرصدة بنجاح' };
+    });
+  }
+
+  /** Delete + FIFO replay inside a caller-owned transaction; a preview rolls the whole thing back. */
+  async replayAfterVoid(tx: any, paymentId: string) {
       // 1. Get payment details
       const payment = await tx.payment.findUnique({
         where: { id: paymentId },
@@ -557,8 +600,7 @@ export class SaleService {
         }
       });
 
-      return { success: true, message: 'تم إلغاء الدفع وإعادة توزيع الأرصدة بنجاح' };
-    });
+      return { totalPaid, finalRemaining };
   }
 
   async void(id: string, reason: string) {
