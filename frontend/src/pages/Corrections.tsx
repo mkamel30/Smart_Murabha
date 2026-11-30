@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { Fragment, useCallback, useEffect, useState } from 'react';
 import { correctionsApi } from '@/api/client';
 import { PrimaryButton, SecondaryButton } from '@/lib/Actions';
 import { OtpModal } from '@/lib/OtpModal';
@@ -26,6 +26,18 @@ interface DuplicateGroup {
   rows: DuplicateRow[];
 }
 
+interface MismatchPayment {
+  id: string;
+  receiptNumber: string;
+  amount: number;
+  paymentType: string;
+  createdAt: string;
+  paidAt: string;
+  notes: string | null;
+  backfillCreated: boolean;
+  linkedInstallments: number[];
+}
+
 interface Mismatch {
   saleId: string;
   receiptNumber: string;
@@ -38,6 +50,7 @@ interface Mismatch {
   recordedPaid: number;
   remaining: number;
   delta: number;
+  payments?: MismatchPayment[];
 }
 
 interface Snapshot {
@@ -77,6 +90,7 @@ export default function Corrections() {
   const [previewBusy, setPreviewBusy] = useState(false);
   const [otpFor, setOtpFor] = useState<string | null>(null);
   const [voidBusy, setVoidBusy] = useState(false);
+  const [expandedSale, setExpandedSale] = useState<string | null>(null);
 
   const loadAll = useCallback(async () => {
     setLoading(true);
@@ -176,18 +190,77 @@ export default function Corrections() {
                   <th className="py-2 px-2">إعفاءات</th>
                   <th className="py-2 px-2">المسجل</th>
                   <th className="py-2 px-2">الفرق</th>
+                  <th className="py-2 px-2">إجراء</th>
                 </tr>
               </thead>
               <tbody>
                 {mismatches.map((m) => (
-                  <tr key={m.saleId} className="border-b border-slate-100">
-                    <td className="py-2 px-2">{m.customerName || '—'} <span className="text-slate-400">({m.bkCode || '—'})</span></td>
-                    <td className="py-2 px-2 font-mono text-xs" dir="ltr">{m.receiptNumber}</td>
-                    <td className="py-2 px-2">{fmt(m.cashSum)}</td>
-                    <td className="py-2 px-2">{fmt(m.rewardSum)}</td>
-                    <td className="py-2 px-2">{fmt(m.recordedPaid)}</td>
-                    <td className={`py-2 px-2 font-bold ${m.delta > 0 ? 'text-red-600' : 'text-amber-600'}`}>{m.delta > 0 ? '+' : ''}{fmt(m.delta)}</td>
-                  </tr>
+                  <Fragment key={m.saleId}>
+                    <tr className="border-b border-slate-100">
+                      <td className="py-2 px-2">{m.customerName || '—'} <span className="text-slate-400">({m.bkCode || '—'})</span></td>
+                      <td className="py-2 px-2 font-mono text-xs" dir="ltr">{m.receiptNumber}</td>
+                      <td className="py-2 px-2">{fmt(m.cashSum)}</td>
+                      <td className="py-2 px-2">{fmt(m.rewardSum)}</td>
+                      <td className="py-2 px-2">{fmt(m.recordedPaid)}</td>
+                      <td className={`py-2 px-2 font-bold ${m.delta > 0 ? 'text-red-600' : 'text-amber-600'}`}>{m.delta > 0 ? '+' : ''}{fmt(m.delta)}</td>
+                      <td className="py-2 px-2">
+                        {m.payments && m.payments.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => setExpandedSale((cur) => (cur === m.saleId ? null : m.saleId))}
+                            className="inline-flex items-center gap-1 px-2 py-1 bg-slate-100 hover:bg-slate-200 rounded-lg font-bold text-slate-700 text-xs"
+                          >
+                            <Eye className="w-3.5 h-3.5" />
+                            {expandedSale === m.saleId ? 'إخفاء الدفعات' : 'عرض الدفعات'}
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                    {expandedSale === m.saleId && m.payments && (
+                      <tr className="border-b border-slate-100 bg-slate-50/60">
+                        <td colSpan={7} className="py-3 px-4">
+                          <div className="overflow-x-auto">
+                            <table className="w-full text-xs">
+                              <thead>
+                                <tr className="text-right text-slate-500 border-b border-slate-200">
+                                  <th className="py-1.5 px-2">الإيصال</th>
+                                  <th className="py-1.5 px-2">المبلغ</th>
+                                  <th className="py-1.5 px-2">التسجيل</th>
+                                  <th className="py-1.5 px-2">النوع</th>
+                                  <th className="py-1.5 px-2">أقساط مربوطة</th>
+                                  <th className="py-1.5 px-2">المصدر</th>
+                                  <th className="py-1.5 px-2">إجراء</th>
+                                </tr>
+                              </thead>
+                              <tbody>
+                                {m.payments.map((p) => (
+                                  <tr key={p.id} className="border-b border-slate-100">
+                                    <td className="py-1.5 px-2 font-mono" dir="ltr">{p.receiptNumber}</td>
+                                    <td className="py-1.5 px-2">{fmt(p.amount)} ج.م</td>
+                                    <td className="py-1.5 px-2">{when(p.createdAt)}</td>
+                                    <td className="py-1.5 px-2">{p.paymentType}</td>
+                                    <td className="py-1.5 px-2">{p.linkedInstallments.length ? p.linkedInstallments.join('، ') : 'بدون ربط'}</td>
+                                    <td className="py-1.5 px-2">{p.backfillCreated ? <span className="text-amber-700 font-bold">تصحيح تلقائي</span> : 'إدخال مستخدم'}</td>
+                                    <td className="py-1.5 px-2">
+                                      <button
+                                        type="button"
+                                        onClick={() => void openPreview(p.id)}
+                                        disabled={previewBusy}
+                                        className="inline-flex items-center gap-1 px-2 py-1 bg-slate-100 hover:bg-slate-200 rounded-lg font-bold text-slate-700 disabled:opacity-50"
+                                      >
+                                        <Eye className="w-3.5 h-3.5" />
+                                        معاينة الإلغاء
+                                      </button>
+                                    </td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
+                        </td>
+                      </tr>
+                    )}
+                  </Fragment>
                 ))}
               </tbody>
             </table>

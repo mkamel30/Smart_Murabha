@@ -82,7 +82,7 @@ router.get('/reconciliation', loopbackOnly, async (req: Request, res: Response) 
       const instPaid = s.installments.reduce((a, i) => a + Number(i.paidAmount), 0);
       const expected = Number(s.downPayment || 0) + instPaid;
       const delta = Math.round((cash + reward - expected) * 100) / 100;
-      rows.push({
+      const row: any = {
         saleId: s.id,
         receiptNumber: s.receiptNumber,
         customerName: s.customer?.name || null,
@@ -96,7 +96,29 @@ router.get('/reconciliation', loopbackOnly, async (req: Request, res: Response) 
         recordedPaid: Number(s.paidAmount),
         remaining: Number(s.remainingAmount),
         delta,
-      });
+      };
+      if (Math.abs(delta) > 0.01) {
+        // Over-counted rows are often singletons (no receipt twin), so the mismatch
+        // itself must expose its payments for preview/void.
+        row.payments = s.payments
+          .slice()
+          .sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime())
+          .map((p) => ({
+            id: p.id,
+            receiptNumber: p.receiptNumber,
+            amount: Number(p.amount),
+            paymentType: p.paymentType,
+            createdAt: p.createdAt,
+            paidAt: p.paidAt,
+            notes: p.notes,
+            backfillCreated: (p.notes || '').includes(BACKFILL_SIGNATURE),
+            linkedInstallments: s.installments
+              .filter((i) => i.paymentId === p.id)
+              .map((i) => i.installmentNo)
+              .sort((a, b) => a - b),
+          }));
+      }
+      rows.push(row);
     }
     res.json({ checked: rows.length, mismatches: rows.filter((r) => Math.abs(r.delta) > 0.01) });
   } catch (error) {
