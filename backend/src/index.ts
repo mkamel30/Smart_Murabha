@@ -117,7 +117,8 @@ async function runEmailTick(): Promise<void> {
   try {
     await ensureTablesExist(prisma);
     await runMigrations(prisma);
-    // Catch-up on launch: a machine opened once a week must still deliver every missed slot.
+    // A slot only fires on its own calendar day, so this launch tick covers a machine that was closed
+    // at 09:00 and opened later the same day.
     setTimeout(() => { void runEmailTick(); }, 5000).unref();
     setInterval(() => { void runEmailTick(); }, EMAIL_TICK_MS).unref();
   } catch (err) {

@@ -1,7 +1,7 @@
 {
   "name": "payment-app",
-  "version": "1.4.11",
-  "versionLabel": "1.4.11_Electron",
+  "version": "1.4.12",
+  "versionLabel": "1.4.12_Electron",
   "private": true,
   "description": "Payment & Sales Desktop App for collection team",
   "workspaces": [

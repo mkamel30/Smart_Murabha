@@ -3,23 +3,86 @@ import type { EmailConfig, EmailSlotRecord } from './securityConfigService.js';
 export const FIRE_HOUR = 9;
 export const FIRE_MINUTE = 0;
 export const MAX_ATTEMPTS_PER_SLOT = 3;
+export const SCHEDULE_TIME_ZONE = 'Africa/Cairo';
+
+export interface Civil {
+  year: number;
+  month: number;
+  day: number;
+  hour: number;
+  minute: number;
+}
 
 export interface SlotInstant {
   slotKey: string;
-  fireAt: Date;
+  day: number;
+}
+
+let cairoFormatter: Intl.DateTimeFormat | null | undefined;
+
+function scheduleFormatter(): Intl.DateTimeFormat | null {
+  if (cairoFormatter !== undefined) return cairoFormatter;
+  try {
+    const formatter = new Intl.DateTimeFormat('en-US', {
+      timeZone: SCHEDULE_TIME_ZONE,
+      hour12: false,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+    formatter.formatToParts(new Date());
+    cairoFormatter = formatter;
+  } catch {
+    // A runtime without the zone database cannot resolve Africa/Cairo; the host clock is the fallback.
+    cairoFormatter = null;
+  }
+  return cairoFormatter;
+}
+
+/** Effective label for logs and the settings screen. */
+export function scheduleTimeZone(): string {
+  return scheduleFormatter() ? SCHEDULE_TIME_ZONE : 'device';
+}
+
+/**
+ * A wrong Windows time-zone setting shifts every device-local hour, so the deadline is evaluated on
+ * the Cairo wall clock instead. Hour 24 appears in some ICU builds for midnight.
+ */
+export function civilNow(date: Date): Civil {
+  const formatter = scheduleFormatter();
+  if (!formatter) {
+    return {
+      year: date.getFullYear(),
+      month: date.getMonth() + 1,
+      day: date.getDate(),
+      hour: date.getHours(),
+      minute: date.getMinutes(),
+    };
+  }
+  const parts = formatter.formatToParts(date);
+  const value = (type: Intl.DateTimeFormatPartTypes): number => Number(parts.find((part) => part.type === type)?.value || '0');
+  return {
+    year: value('year'),
+    month: value('month'),
+    day: value('day'),
+    hour: value('hour') % 24,
+    minute: value('minute'),
+  };
 }
 
 export function slotKeyOf(year: number, month: number, day: number): string {
   return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
 }
 
-export function slotFireAt(year: number, month: number, day: number): Date {
-  const fire = new Date(year, month - 1, day, FIRE_HOUR, FIRE_MINUTE, 0, 0);
-  return fire;
+export function slotDayKey(now: Date): string {
+  const civil = civilNow(now);
+  return slotKeyOf(civil.year, civil.month, civil.day);
 }
 
-export function isPastSlot(instant: SlotInstant, now: Date): boolean {
-  return instant.fireAt.getTime() <= now.getTime();
+function fireTimeReached(civil: Civil): boolean {
+  return civil.hour > FIRE_HOUR || (civil.hour === FIRE_HOUR && civil.minute >= FIRE_MINUTE);
 }
 
 /**
@@ -41,80 +104,49 @@ export function slotSettled(record: EmailSlotRecord | undefined): boolean {
   return record.status === 'sent' || record.status === 'skipped' || record.attempts >= MAX_ATTEMPTS_PER_SLOT;
 }
 
-function dueCandidates(config: EmailConfig, history: EmailSlotRecord[], now: Date): SlotInstant[] {
-  const days = validateSlotDays(config.slotDays) || [];
-  if (days.length === 0) return [];
+function currentMonthSlots(config: EmailConfig, civil: Civil): SlotInstant[] {
+  return (validateSlotDays(config.slotDays) || [])
+    .filter((day) => day <= 28)
+    .map((day) => ({ slotKey: slotKeyOf(civil.year, civil.month, day), day }))
+    .sort((a, b) => a.day - b.day);
+}
+
+/**
+ * A slot is deliverable only on its own calendar day, once the fire time has passed. Delivering an
+ * old deadline later would show a live debt snapshot under a date the operator never chose, so a day
+ * the program spent closed is recorded as missed and never sent late.
+ */
+export function todaysSlot(config: EmailConfig, history: EmailSlotRecord[], now: Date): SlotInstant | null {
+  const civil = civilNow(now);
+  if (!fireTimeReached(civil)) return null;
 
   const recorded = new Map(history.map((record) => [record.slotKey, record]));
-  const candidates: SlotInstant[] = [];
-  const year = now.getFullYear();
-  const month = now.getMonth() + 1;
-
-  for (const day of days) {
-    const slotKey = slotKeyOf(year, month, day);
-    const fireAt = slotFireAt(year, month, day);
-    if (fireAt.getTime() > now.getTime()) continue;
-    if (slotSettled(recorded.get(slotKey))) continue;
-    candidates.push({ slotKey, fireAt });
-  }
-
-  return candidates.sort((a, b) => a.fireAt.getTime() - b.fireAt.getTime());
+  const slot = currentMonthSlots(config, civil).find((entry) => entry.day === civil.day) || null;
+  if (!slot || slotSettled(recorded.get(slot.slotKey))) return null;
+  return slot;
 }
 
 /**
- * Only the newest missed slot is worth sending: every report is a live snapshot of the debt, so a
- * machine idle for weeks would otherwise deliver several identical emails within one working session.
+ * Days of the current month that passed with no record at all. The set is bounded by the number of
+ * slot days and never revisits an earlier month, so it cannot churn the history ring.
  */
-export function pendingSlots(config: EmailConfig, history: EmailSlotRecord[], now: Date): SlotInstant[] {
-  const candidates = dueCandidates(config, history, now);
-  return candidates.length ? [candidates[candidates.length - 1]] : [];
-}
-
-/**
- * Older unsettled slots of the current month that the newest one supersedes. Recorded as skipped so
- * the history explains the gap instead of retrying them forever.
- */
-export function supersededSlots(config: EmailConfig, history: EmailSlotRecord[], now: Date): SlotInstant[] {
-  const candidates = dueCandidates(config, history, now);
-  return candidates.slice(0, Math.max(0, candidates.length - 1));
-}
-
-/**
- * Unsettled slots from earlier months: reported once as skipped so the history explains the gap
- * instead of silently retrying them forever.
- */
-export function staleSlots(config: EmailConfig, history: EmailSlotRecord[], now: Date): SlotInstant[] {
-  const days = validateSlotDays(config.slotDays) || [];
-  if (days.length === 0) return [];
-
+export function missedSlots(config: EmailConfig, history: EmailSlotRecord[], now: Date): SlotInstant[] {
+  const civil = civilNow(now);
   const recorded = new Map(history.map((record) => [record.slotKey, record]));
-  const stale: SlotInstant[] = [];
-  const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
-
-  for (let cursor = new Date(monthStart); cursor > new Date(now.getFullYear() - 1, now.getMonth(), 1); cursor = new Date(cursor.getFullYear(), cursor.getMonth() - 1, 1)) {
-    const previousMonth = new Date(cursor.getFullYear(), cursor.getMonth() - 1, 1);
-    const year = previousMonth.getFullYear();
-    const month = previousMonth.getMonth() + 1;
-    for (const day of days) {
-      const slotKey = slotKeyOf(year, month, day);
-      const fireAt = slotFireAt(year, month, day);
-      if (fireAt.getTime() > now.getTime()) continue;
-      if (recorded.has(slotKey)) break;
-      stale.push({ slotKey, fireAt });
-    }
-    if (stale.length) break;
-  }
-
-  return stale;
+  return currentMonthSlots(config, civil).filter((slot) => {
+    // Today is todaysSlot()'s decision, never a missed one, otherwise the skip would block its own send.
+    if (slot.day >= civil.day) return false;
+    return !recorded.has(slot.slotKey);
+  });
 }
 
 /**
- * Guards against a second scheduled send on the same calendar day (manual sends are exempt and are
- * recorded with a non-slot key).
+ * Guards against a second scheduled send on the same calendar day (manual sends are exempt because
+ * they are recorded with a non-slot key). Both sides compare as the schedule's own wall clock.
  */
 export function alreadySentToday(history: EmailSlotRecord[], now: Date): boolean {
-  const day = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
-  return history.some((record) => record.status === 'sent' && record.sentAt.startsWith(day));
+  const target = slotDayKey(now);
+  return history.some((record) => record.status === 'sent' && slotDayKey(new Date(record.sentAt)) === target);
 }
 
 export function pushSlotRecord(history: EmailSlotRecord[], record: EmailSlotRecord, limit = 24): EmailSlotRecord[] {

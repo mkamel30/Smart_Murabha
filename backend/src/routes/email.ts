@@ -2,7 +2,7 @@ import { Router, Request, Response, NextFunction } from 'express';
 import securityConfigService, { type EmailConfig } from '../services/securityConfigService.js';
 import emailService, { EmailConfigurationError } from '../services/emailService.js';
 import { adminTickets, requireAuthorization } from '../services/adminTicketService.js';
-import { pushSlotRecord } from '../services/emailSchedule.js';
+import { civilNow, pushSlotRecord, scheduleTimeZone } from '../services/emailSchedule.js';
 
 const router = Router();
 
@@ -49,6 +49,7 @@ router.get('/status', (req: Request, res: Response) => {
       lastSlots: config.slots.slice(-6).reverse(),
       passwordSet: Boolean(config.passwordBlob),
       encryptionAvailable: emailService.mask(config).encryptionAvailable,
+      timeZone: scheduleTimeZone(),
     });
   } catch (error) {
     res.status(500).json({ error: 'تعذر قراءة حالة البريد.' });
@@ -106,10 +107,10 @@ router.post('/test', requireAuthorization(), async (req: Request, res: Response)
 });
 
 router.post('/send-now', requireAuthorization(), async (req: Request, res: Response) => {
-  const config = securityConfigService.getEmailConfig();
   const result = await emailService.sendOverdue('manual');
   const now = new Date();
-  const slotKey = `manual-${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}-${String(now.getHours()).padStart(2, '0')}${String(now.getMinutes()).padStart(2, '0')}`;
+  const civil = civilNow(now);
+  const slotKey = `manual-${civil.year}-${String(civil.month).padStart(2, '0')}-${String(civil.day).padStart(2, '0')}-${String(civil.hour).padStart(2, '0')}${String(civil.minute).padStart(2, '0')}`;
   const latest = securityConfigService.getEmailConfig();
   securityConfigService.saveEmailConfig({
     ...latest,

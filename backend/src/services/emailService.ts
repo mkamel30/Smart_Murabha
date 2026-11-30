@@ -6,7 +6,7 @@ import { ExportService } from './exportService.js';
 import securityConfigService, { type EmailConfig, type EmailSlotRecord } from './securityConfigService.js';
 import { decryptSecret, encryptSecret, encryptionAvailable } from './safeStorageBridge.js';
 import { formatDate, formatCurrency } from '../utils/helpers.js';
-import { alreadySentToday, pendingSlots, pushSlotRecord, staleSlots, supersededSlots, validateSlotDays } from './emailSchedule.js';
+import { alreadySentToday, missedSlots, pushSlotRecord, todaysSlot, validateSlotDays } from './emailSchedule.js';
 
 const MAX_TOTAL_RECIPIENTS = 320;
 const EMAIL_PATTERN = /^[^\s@,;]+@[^\s@,;]+\.[^\s@,;]{2,}$/;
@@ -293,44 +293,43 @@ export class EmailService {
 
   /**
    * Sends at most one due slot per tick, recording the attempt before the network call so a crash
-   * cannot double-send the same slot.
+   * cannot double-send the same slot. A slot only fires on its own calendar day; days the program
+   * spent closed are recorded as missed and never delivered late.
    */
   async runDueSlots(now: Date = new Date()): Promise<{ ran: boolean; reason?: string; result?: SendResult }> {
     const config = securityConfigService.getEmailConfig();
     if (!config.enabled) return { ran: false, reason: 'disabled' };
 
-    const expired = [...staleSlots(config, config.slots, now), ...supersededSlots(config, config.slots, now)];
-    if (expired.length) {
-      // Record the gap once so the operator sees why an old slot was never delivered.
-      let slots = config.slots;
-      for (const slot of expired) {
+    let slots = config.slots;
+    const missed = missedSlots(config, slots, now);
+    if (missed.length) {
+      for (const slot of missed) {
         slots = pushSlotRecord(slots, {
           slotKey: slot.slotKey,
           status: 'skipped',
           sentAt: now.toISOString(),
           attempts: 0,
-          error: 'تم تجاوز الموعد، وأُرسل التقرير الأحدث بدلاً منه',
+          error: 'انقضى اليوم دون إرسال مجدول',
         });
       }
       securityConfigService.saveEmailConfig({ ...config, slots });
     }
 
-    const fresh = expired.length ? securityConfigService.getEmailConfig() : config;
-    const due = pendingSlots(fresh, fresh.slots, now);
-    if (due.length === 0) return { ran: false, reason: 'no-slot' };
-    if (alreadySentToday(fresh.slots, now)) return { ran: false, reason: 'sent-today' };
+    const base = missed.length ? securityConfigService.getEmailConfig() : config;
+    const slot = todaysSlot(config, base.slots, now);
+    if (!slot) return { ran: false, reason: 'no-slot' };
+    if (alreadySentToday(base.slots, now)) return { ran: false, reason: 'sent-today' };
 
-    const slot = due[0];
-    const previous = fresh.slots.find((record) => record.slotKey === slot.slotKey);
+    const previous = base.slots.find((record) => record.slotKey === slot.slotKey);
     const attempts = (previous?.attempts || 0) + 1;
-    const persisted = pushSlotRecord(fresh.slots, {
+    const persisted = pushSlotRecord(base.slots, {
       slotKey: slot.slotKey,
       status: 'failed',
       sentAt: now.toISOString(),
       attempts,
       error: 'محاولة قائمة',
     });
-    securityConfigService.saveEmailConfig({ ...fresh, slots: persisted });
+    securityConfigService.saveEmailConfig({ ...config, slots: persisted });
 
     const result = await this.sendOverdue('schedule', slot.slotKey);
     const finalRecord: EmailSlotRecord = result.ok

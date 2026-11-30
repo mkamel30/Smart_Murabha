@@ -58,6 +58,7 @@ export default function SettingsPage() {
   const [emailPasswordSet, setEmailPasswordSet] = useState(false);
   const [encryptionAvailable, setEncryptionAvailable] = useState(true);
   const [emailSlots, setEmailSlots] = useState<any[]>([]);
+  const [emailTimeZone, setEmailTimeZone] = useState('Africa/Cairo');
   const [emailTicket, setEmailTicket] = useState<string | null>(null);
   const [newAddress, setNewAddress] = useState('');
   const [newAddressField, setNewAddressField] = useState<'to' | 'cc' | 'bcc'>('bcc');
@@ -90,6 +91,7 @@ export default function SettingsPage() {
     try {
       const status = await emailApi.getStatus();
       setEmailSlots(status.lastSlots || []);
+      setEmailTimeZone(String(status.timeZone || 'Africa/Cairo'));
     } catch (err) {
       console.error('Failed to load email status:', err);
     }
@@ -814,7 +816,10 @@ export default function SettingsPage() {
                 </button>
               ))}
             </div>
-            <p className="text-xs text-slate-500">{ar.emailSettings.slotDaysHint}</p>
+            <p className="text-xs text-slate-500 mt-2">{ar.emailSettings.slotDaysHint}</p>
+            {emailTimeZone !== 'Africa/Cairo' && (
+              <p className="text-xs text-amber-700 mt-1">⚠️ تعذّر قراءة توقيت القاهرة على هذا الجهاز، لذلك يُستخدم توقيت الجهاز لتحديد الساعة التاسعة.</p>
+            )}
             <label className="flex items-center gap-2 text-sm font-medium text-slate-700 cursor-pointer">
               <input
                 type="checkbox"
